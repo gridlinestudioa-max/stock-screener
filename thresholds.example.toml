@@ -1,0 +1,23 @@
+# Copy this file, change what you like, and run:  python -m screener --config my_thresholds.toml
+# Anything you leave out keeps its default (the values below ARE the defaults).
+
+# --- which companies are considered
+min_market_cap = 300000000                  # dollars; skips micro-caps
+# max_market_cap = 20000000000              # uncomment for a ceiling
+exclude_sectors = ["Financial Services"]    # debt/profit mean something different for banks and insurers
+
+# --- "Are revenue and profit growing?"
+min_years_of_data = 3        # annual statements needed to judge a trend
+min_revenue_cagr = 0.05      # 5% a year, compounded over the window
+min_revenue_yoy = 0.0        # latest year must beat this
+min_profit_yoy = 0.0         # latest year's net income growth must beat this
+
+# --- "Does it have a lot of debt?"
+max_net_debt_to_ebitda = 3.0
+min_interest_coverage = 4.0  # EBIT / interest expense
+
+# --- "Is the price high vs earnings or peers?"
+max_pe = 25.0                # trailing P/E ceiling
+max_pe_vs_peer_median = 1.0  # 1.0 = no pricier than the peer median; 1.2 = up to 20% pricier
+min_peers = 5                # peers needed for a meaningful median
+pe_sanity_cap = 150.0        # P/Es above this are ignored when computing peer medians
