@@ -4,7 +4,7 @@
   * What would have to go wrong for you to sell?
 
 Claude only sees the company's Yahoo Finance business description plus the screener's own numbers, and is told to
-say "can't explain" rather than guess. It answers through a forced tool call so the output is always structured.
+say "can't explain" rather than guess. It answers through a tool call so the output is always structured.
 """
 from __future__ import annotations
 
@@ -100,7 +100,7 @@ def _to_narrative(data: dict) -> Narrative:
 
 class ClaudeNarrator:
     def __init__(self, model: str = DEFAULT_MODEL, client=None, cache: Optional[DiskCache] = None,
-                 max_tokens: int = 1500):
+                 max_tokens: int = 4096):
         if client is None:
             import anthropic
 
@@ -118,19 +118,28 @@ class ClaudeNarrator:
             hit = self.cache.get(key, ttl_hours=24 * 30)
             if hit:
                 return Narrative(**hit)
+        content = "Assess this company:\n\n" + json.dumps(payload, indent=2, default=str)
         try:
-            resp = self.client.messages.create(
-                model=self.model,
-                max_tokens=self.max_tokens,
-                system=SYSTEM,
-                tools=[TOOL],
-                tool_choice={"type": "tool", "name": TOOL["name"]},
-                messages=[{"role": "user",
-                           "content": "Assess this company:\n\n" + json.dumps(payload, indent=2, default=str)}],
-            )
-            block = next((b for b in resp.content if getattr(b, "type", None) == "tool_use"), None)
+            block, why = None, ""
+            for attempt in range(2):
+                # Newer models reject a *forced* tool call ("tool_choice type tool/any not supported"), so we let the
+                # model choose ("auto") and insist in the prompt. If it answers in plain text anyway, ask once more.
+                resp = self.client.messages.create(
+                    model=self.model,
+                    max_tokens=self.max_tokens,
+                    system=SYSTEM,
+                    tools=[TOOL],
+                    tool_choice={"type": "auto"},
+                    messages=[{"role": "user", "content": content + (
+                        "" if attempt == 0 else "\n\nYou must answer by calling the record_assessment tool.")}],
+                )
+                block = next((b for b in resp.content if getattr(b, "type", None) == "tool_use"), None)
+                if block is not None:
+                    break
+                text = " ".join(getattr(b, "text", "") for b in resp.content if getattr(b, "type", None) == "text")
+                why = f"stop_reason={getattr(resp, 'stop_reason', '?')}; said: {text[:120]!r}"
             if block is None:
-                return Narrative(error="model returned no structured answer")
+                return Narrative(error=f"model did not call the tool ({why})")
             narrative = _to_narrative(dict(block.input))
         except Exception as exc:  # noqa: BLE001 - one bad company shouldn't kill the run
             return Narrative(error=f"{type(exc).__name__}: {exc}")
