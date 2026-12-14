@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 from typing import Callable, Iterable, Optional
 
 from . import criteria as C
+from . import tiers
 from .config import Thresholds
 from .models import CompanyResult, Narrative, Profile
 
@@ -125,7 +126,7 @@ def run_screen(tickers: Iterable[str], sp500: set, provider, th: Thresholds,
     passers = [results[t] for t in healthy]
     for r in passers:
         r.tripwires = C.build_tripwires(r.profile, r.metrics, r.peer_pe, th)
-    passers = C.rank_results(passers)
+    passers = tiers.assign_tiers(C.rank_results(passers))
 
     # 6. Qualitative questions (Claude) -------------------------------------------------------------
     if narrator is None:

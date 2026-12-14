@@ -11,6 +11,7 @@ from pathlib import Path
 
 from .config import Thresholds
 from .fmt import money, mult, pct
+from . import tiers as T
 from .pipeline import ScreenResult
 
 e = html.escape
@@ -18,13 +19,14 @@ e = html.escape
 CSV_FIELDS = [
     "ticker", "name", "sector", "industry", "market_cap", "price", "status", "failed_checks",
     "pe", "peer_median_pe", "revenue_cagr", "revenue_yoy", "net_income_latest", "net_income_yoy",
-    "net_debt_to_ebitda", "interest_coverage", "score", "how_it_makes_money",
+    "net_debt_to_ebitda", "interest_coverage", "tier", "fit_points", "watch_outs", "score", "how_it_makes_money",
 ]
 
 DISCLAIMER = (
     "This is a screening tool, not investment advice. Figures come from Yahoo Finance through the unofficial "
     "yfinance library and can be wrong or stale. The business explanations and sell triggers are written by an AI "
-    "model from a short company description. Read the company's filings before acting on anything here."
+    "model from a short company description. Tiers show how comfortably a company clears this checklist; they are "
+    "not a prediction and not a recommendation. Read the company's filings before acting on anything here."
 )
 
 
@@ -48,6 +50,7 @@ def _row(screen: ScreenResult, r) -> dict:
         "revenue_cagr": m.get("revenue_cagr"), "revenue_yoy": m.get("revenue_yoy"),
         "net_income_latest": m.get("net_income_latest"), "net_income_yoy": m.get("net_income_yoy"),
         "net_debt_to_ebitda": m.get("net_debt_to_ebitda"), "interest_coverage": m.get("interest_coverage"),
+        "tier": r.tier or "", "fit_points": r.fit_points, "watch_outs": " | ".join(r.flags),
         "score": r.score,
         "how_it_makes_money": r.narrative.how_it_makes_money if r.narrative else "",
     }
@@ -83,6 +86,8 @@ th{font-weight:600;background:#f6f8fa} td.n,th.n{text-align:right;white-space:no
 .card h3{margin:.8rem 0 .1rem} td.q{width:27%;font-weight:600}
 .ok{color:#1a7f37;font-weight:600} .bad{color:#cf222e;font-weight:600}
 ul{margin:.2rem 0 .2rem 1.2rem;padding:0}
+.tier{display:inline-block;border-radius:10px;padding:0 .55rem;font-weight:600;font-size:.85rem} .t1{background:#dafbe1;color:#116329} .t2{background:#ddf4ff;color:#0550ae} .t3{background:#fff8c5;color:#7d4e00} .t4{background:#eaeef2;color:#424a53}
+details>summary{cursor:pointer;font-weight:600;margin:.6rem 0} .flag{color:#7d4e00}
 .note{background:#fff8c5;border:1px solid #d4a72c;border-radius:6px;padding:.6rem .8rem;margin:1rem 0}
 """
 
@@ -100,7 +105,8 @@ def _ul(items) -> str:
 
 def _summary_table(rows) -> str:
     head = ("<tr><th>#</th><th>Ticker</th><th>Company</th><th>Sector</th><th class=n>Mkt cap</th>"
-            "<th class=n>P/E</th><th class=n>Peer P/E</th><th class=n>Rev CAGR</th><th class=n>Net debt/EBITDA</th></tr>")
+            "<th class=n>P/E</th><th class=n>Peer P/E</th><th class=n>Rev CAGR</th><th class=n>Net debt/EBITDA</th>"
+            "<th class=n>Fit</th><th class=n>Watch-outs</th></tr>")
     body = []
     for i, r in enumerate(rows, 1):
         p, m = r.profile, r.metrics
@@ -111,9 +117,10 @@ def _summary_table(rows) -> str:
         body.append(
             f"<tr><td>{i}</td><td><b>{e(r.ticker)}</b></td><td>{e(p.name)}</td><td>{e(p.sector)}</td>"
             f"<td class=n>{money(p.market_cap)}</td><td class=n>{pe}</td><td class=n>{ppe}</td>"
-            f"<td class=n>{pct(m.get('revenue_cagr'))}</td><td class=n>{nd_txt}</td></tr>"
+            f"<td class=n>{pct(m.get('revenue_cagr'))}</td><td class=n>{nd_txt}</td>"
+            f"<td class=n>{r.fit_points}/10</td><td class=n>{len(r.flags) or ''}</td></tr>"
         )
-    return f"<table>{head}{''.join(body)}</table>"
+    return f"<div style=\"overflow-x:auto\"><table>{head}{''.join(body)}</table></div>"
 
 
 def _card(r, as_of: str) -> str:
@@ -128,6 +135,7 @@ def _card(r, as_of: str) -> str:
     sell = (f"<div class=muted>Measurable tripwires from the numbers:</div>{_ul(r.tripwires)}"
             + (f"<div class=muted>Specific to this business:</div>{breakers}" if breakers else ""))
     rows = [
+        ("Fit with the checklist", _fit_block(r)),
         ("1. Can you explain how it makes money?", how),
         ("2. Are revenue and profit growing?", _mark(r.check("revenue_growth")) + "<br>" + _mark(r.check("profit_growth"))),
         ("3. Does it have a lot of debt?", _mark(r.check("leverage"))),
@@ -139,6 +147,52 @@ def _card(r, as_of: str) -> str:
     sub = " &middot; ".join(x for x in (e(p.sector), e(p.industry), money(p.market_cap)) if x)
     return (f'<div class=card><h3>{e(r.ticker)} &mdash; {e(p.name)}</h3><div class=muted>{sub}</div>'
             f"<table>{trs}</table></div>")
+
+
+def _fit_block(r) -> str:
+    if not r.tier:
+        return '<span class="muted">not scored</span>'
+    parts = " &middot; ".join(f"{e(x['label'])} <b>{x['points']}/2</b> <span class=muted>({e(x['why'])})</span>"
+                              for x in r.fit_parts)
+    flags = ("<div class=flag><b>Worth a second look:</b></div>" + _ul(r.flags)) if r.flags else ""
+    return (f'<span class="tier t{r.tier}">{e(T.TIER_NAMES[r.tier])}</span> <b>{r.fit_points}/10</b>'
+            f"<div>{parts}</div>{flags}")
+
+
+def _tier_overview(groups: dict) -> str:
+    rows = "".join(f'<tr><td><span class="tier t{n}">{e(name)}</span></td><td>{e(rule)}</td>'
+                   f'<td class=n>{len(groups.get(n, []))}</td></tr>' for n, name, rule in T.TIER_RULES)
+    how = (
+        "<details><summary>How the points are scored</summary>"
+        "<p>Every company here already passed all five number checks. Each check now scores "
+        "<b>0</b> (just scrapes through), <b>1</b> (comfortable) or <b>2</b> (clear margin), for 0 to 10 in total. "
+        "The bands are fixed numbers, not a ranking against the other companies, so a tier means the same thing every week.</p>"
+        "<ul>"
+        f"<li>Revenue growth per year: 2 at {T.REV_STRONG:.0%} or more, 1 at {T.REV_SOLID:.0%} or more</li>"
+        f"<li>Profit growth in the latest year: 2 at {T.PROFIT_STRONG:.0%} or more, 1 at {T.PROFIT_SOLID:.0%} or more; "
+        f"a jump above {T.PROFIT_BASE_EFFECT:.0%} counts at most 1 because it usually reflects a low starting point</li>"
+        f"<li>Debt: net cash scores 2; otherwise 2 at {T.DEBT_STRONG:g}x net debt/EBITDA or less, 1 at {T.DEBT_SOLID:g}x or less; "
+        f"interest cover below {T.COVER_STRONG:g}x caps it at 1 and below {T.COVER_SOLID:g}x at 0</li>"
+        f"<li>P/E: 2 at {T.PE_STRONG:g} or less, 1 at {T.PE_SOLID:g} or less</li>"
+        f"<li>P/E vs peers: 2 at {T.REL_STRONG:.0%} of the peer median or less, 1 at {T.REL_SOLID:.0%} or less</li>"
+        "</ul><p>Watch-outs (a profit jump that may be a one-off, a very low P/E, a falling latest quarter) are shown "
+        "next to each company but never change its tier.</p></details>"
+    )
+    return f"<table><tr><th>Tier</th><th>What it means</th><th class=n>Companies</th></tr>{rows}</table>{how}"
+
+
+def _tier_sections(results: list, as_of: str) -> list:
+    groups = T.group_by_tier(results)
+    parts = [_tier_overview(groups)]
+    for n, name, rule in T.TIER_RULES:
+        rows = groups.get(n, [])
+        if not rows:
+            continue
+        parts.append(f'<h3 id="tier{n}"><span class="tier t{n}">{e(name)}</span> ({len(rows)})</h3>')
+        parts.append(_summary_table(rows))
+        cards = "".join(_card(r, as_of) for r in rows)
+        parts.append(f'<details{" open" if n <= 2 else ""}><summary>Full write-ups for {e(name)}</summary>{cards}</details>')
+    return parts
 
 
 def build_html(screen: ScreenResult, th: Thresholds, ran_llm: bool, as_of: str = "") -> str:
@@ -157,10 +211,10 @@ def build_html(screen: ScreenResult, th: Thresholds, ran_llm: bool, as_of: str =
     if ran_llm:
         parts.append(f"<h2>Passed all six questions ({len(screen.finalists)})</h2>")
         if screen.finalists:
-            parts.append('<div class=muted>Ordered by the average of three ranks (growth, cheapness vs peers, low debt). '
+            parts.append('<div class=muted>Grouped into tiers by how comfortably each company clears the checklist. '
+                         "Within a tier, the order is by points, then by average rank on growth, cheapness and low debt. "
                          "A reading order, not a ranking of which to buy.</div>")
-            parts.append(_summary_table(screen.finalists))
-            parts.extend(_card(r, as_of) for r in screen.finalists)
+            parts.extend(_tier_sections(screen.finalists, as_of))
         else:
             parts.append("<p>Nothing passed everything with the current thresholds. "
                          "Loosen them in a config file (see thresholds.example.toml).</p>")
@@ -175,8 +229,7 @@ def build_html(screen: ScreenResult, th: Thresholds, ran_llm: bool, as_of: str =
         parts.append('<div class=note>The qualitative questions (how it makes money, what would make you sell) '
                      "were not run. Re-run without --no-llm to answer them.</div>")
         if screen.numbers_only:
-            parts.append(_summary_table(screen.numbers_only))
-            parts.extend(_card(r, as_of) for r in screen.numbers_only)
+            parts.extend(_tier_sections(screen.numbers_only, as_of))
 
     return "\n".join(parts)
 

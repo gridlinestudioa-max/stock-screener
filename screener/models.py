@@ -87,6 +87,10 @@ class CompanyResult:
     peer_pe: Optional[float] = None
     peer_group: str = ""
     score: Optional[float] = None
+    tier: int = 0                      # 1 (clear fit) .. 4 (barely passes); 0 = not tiered
+    fit_points: Optional[int] = None   # 0-10, see tiers.py
+    fit_parts: list = field(default_factory=list)
+    flags: list = field(default_factory=list)  # watch-outs; never change the tier
 
     @property
     def ticker(self) -> str:
