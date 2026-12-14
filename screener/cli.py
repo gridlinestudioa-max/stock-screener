@@ -19,6 +19,23 @@ def _log(msg: str) -> None:
     print(msg, flush=True)
 
 
+def _drop_reasons(screen) -> list:
+    """For the companies that got as far as the statements, how many failed each check."""
+    reached = [r for r in screen.results if r.check("revenue_growth") is not None]
+    if not reached:
+        return []
+    labels = (("revenue_growth", "revenue not growing enough"),
+              ("profit_growth", "profit not growing"),
+              ("leverage", "too much debt, or no debt data"))
+    lines = [f"\nOf the {len(reached)} that passed on price, how many failed each check "
+             "(a company can fail several):"]
+    for key, label in labels:
+        n = sum(1 for r in reached if (c := r.check(key)) is not None and not c.passed)
+        lines.append(f"  {n:>6}  {label}")
+    lines.append(f"  {sum(1 for r in reached if r.financials is None):>6}  had no usable financial statements at all")
+    return lines
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(
         prog="screener",
@@ -40,7 +57,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--refresh", action="store_true", help="ignore cached downloads")
     ap.add_argument("--max-error-rate", type=float, default=0.25,
                     help="exit with code 3 (results incomplete) if more than this share of downloads failed (default 0.25)")
-    ap.add_argument("--workers", type=int, default=6, help="parallel downloads (default 6; Yahoo throttles if you go high)")
+    ap.add_argument("--workers", type=int, default=3, help="parallel downloads (default 3; Yahoo throttles if you go high)")
     return ap
 
 
@@ -79,6 +96,12 @@ def main(argv=None) -> int:
     print("\nFunnel:")
     for label, n in screen.funnel:
         print(f"  {n:>6}  {label}")
+    if screen.error_reasons:
+        print("\nMost common download errors:")
+        for msg, n in screen.error_reasons.most_common(4):
+            print(f"  {n:>6}  {msg}")
+    for line in _drop_reasons(screen):
+        print(line)
     shortlist = screen.numbers_only if args.no_llm else screen.finalists
     print(f"\n{len(shortlist)} company(ies) on the shortlist:" if shortlist else "\nNothing passed every question.")
     for r in shortlist[:15]:

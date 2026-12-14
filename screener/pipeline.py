@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
 from typing import Callable, Iterable, Optional
@@ -29,10 +30,11 @@ class ScreenResult:
     numbers_only: list = field(default_factory=list) # passed the numbers; qualitative stage not run (--no-llm)
     fetch_errors: int = 0
     fetch_attempts: int = 0
+    error_reasons: Counter = field(default_factory=Counter)  # most common download errors
     sp500_excluded: int = 0
 
 
-def _parallel(fn, items: list, workers: int, label: str, log: Log):
+def _parallel(fn, items: list, workers: int, label: str, log: Log, reasons: Optional[Counter] = None):
     """Run fn over items in threads. Returns ({item: result-or-None}, number of exceptions)."""
     out, errors = {}, 0
     if not items:
@@ -49,7 +51,10 @@ def _parallel(fn, items: list, workers: int, label: str, log: Log):
         for i, fut in enumerate(as_completed(futures), 1):
             value, err = fut.result()
             out[futures[fut]] = value
-            errors += err is not None
+            if err is not None:
+                errors += 1
+                if reasons is not None:
+                    reasons[f"{type(err).__name__}: {str(err)[:160]}"] += 1
             if i % 100 == 0 or i == len(items):
                 log(f"  {label}: {i}/{len(items)}")
     return out, errors
@@ -78,7 +83,7 @@ def run_screen(tickers: Iterable[str], sp500: set, provider, th: Thresholds,
 
     # 2-3. Profiles, then size / sector limits ---------------------------------------------------
     log(f"Fetching profiles for {len(candidates)} companies...")
-    profiles, errs = _parallel(provider.profile, candidates, workers, "profiles", log)
+    profiles, errs = _parallel(provider.profile, candidates, workers, "profiles", log, out.error_reasons)
     out.fetch_errors += errs
     out.fetch_attempts += len(candidates)
     have = {t: p for t, p in profiles.items() if p is not None}
@@ -99,7 +104,7 @@ def run_screen(tickers: Iterable[str], sp500: set, provider, th: Thresholds,
 
     # 5. Statements for the survivors: growth, then debt ---------------------------------------
     log(f"Fetching statements for {len(priced_ok)} companies...")
-    fins, errs = _parallel(provider.financials, priced_ok, workers, "statements", log)
+    fins, errs = _parallel(provider.financials, priced_ok, workers, "statements", log, out.error_reasons)
     out.fetch_errors += errs
     out.fetch_attempts += len(priced_ok)
     for t in priced_ok:
